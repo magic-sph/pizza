@@ -182,12 +182,7 @@ def get_dr(f, rad):
         df[..., :] = 2.*df[..., :]
         df = costf(df)
     else:
-        denom = np.roll(rad, -1) - np.roll(rad, 1)
-        denom[0] = rad[1]-rad[0]
-        denom[-1] = rad[-1]-rad[-2]
-        df = (np.roll(f, -1,  axis=-1)-np.roll(f, 1, axis=-1))/denom
-        df[..., 0] = (f[..., 1]-f[..., 0])/(rad[1]-rad[0])
-        df[..., -1] = (f[..., -1]-f[..., -2])/(rad[-1]-rad[-2])
+        df = np.gradient(f, rad, edge_order=2, axis=-1)
 
     return df
 
