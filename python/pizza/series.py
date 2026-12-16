@@ -221,17 +221,15 @@ class PizzaTs(PizzaSetup):
         elif self.field == 'power':
             fig, ax = plt.subplots()
             if abs(self.buoPower).max() > 0.:
-                ax.semilogy(self.time, self.buoPower,
-                            label='Thermal buoyancy')
+                ax.plot(self.time, self.buoPower, label='Thermal buoyancy')
             if abs(self.chemPower).max() > 0.:
-                ax.semilogy(self.time, self.chemPower,
-                            label='Chemical buoyancy')
+                ax.plot(self.time, self.chemPower, label='Chemical buoyancy')
             ax.semilogy(self.time, self.viscDiss, label='Viscous diss.')
             if abs(self.ekpump_zon).max() > 0.:
-                ax.semilogy(self.time, self.ekpump_zon,
-                           label='Ekman friction of zonal flow')
+                ax.plot(self.time, self.ekpump_zon,
+                        label='Ekman friction of zonal flow')
             if abs(self.ekpump_tot).max() > 0.:
-                ax.semilogy(self.time, self.ekpump_tot, label='Total Ekman friction')
+                ax.plot(self.time, self.ekpump_tot, label='Total Ekman friction')
             ax.legend(loc='best', frameon=False)
             ax.set_xlabel('Time')
             ax.set_ylabel('Power (2D)')
@@ -239,19 +237,44 @@ class PizzaTs(PizzaSetup):
         elif self.field == 'power_3D':
             fig, ax = plt.subplots()
             if abs(self.buoPower).max() > 0.:
-                ax.semilogy(self.time, self.buoPower, label='Thermal buoyancy')
+                ax.plot(self.time, self.buoPower, label='Thermal buoyancy')
             if abs(self.chemPower).max() > 0.:
-                ax.semilogy(self.time, self.chemPower,
-                            label='Chemical buoyancy')
-            ax.semilogy(self.time, self.viscDiss, label='Viscous diss.')
+                ax.plot(self.time, self.chemPower, label='Chemical buoyancy')
+            ax.plot(self.time, self.viscDiss, label='Viscous diss.')
             if abs(self.ekpump_zon).max() > 0.:
-                ax.semilogy(self.time, self.ekpump_zon,
-                            label='Ekman friction of zonal flow')
+                ax.plot(self.time, self.ekpump_zon,
+                        label='Ekman friction of zonal flow')
             if abs(self.ekpump_tot).max() > 0.:
-                ax.semilogy(self.time, self.ekpump_tot, label='Total Ekman friction')
+                ax.plot(self.time, self.ekpump_tot, label='Total Ekman friction')
             ax.legend(loc='best', frameon=False)
             ax.set_xlabel('Time')
             ax.set_ylabel('Power (3D)')
+            fig.tight_layout()
+        elif self.field == 'enst_power':
+            fig, ax = plt.subplots()
+            if abs(self.enst_power).max() > 0:
+                ax.plot(self.time, self.enst_power, label='Thermal buoyancy')
+            if abs(self.enst_chem).max() > 0:
+                ax.plot(self.time, self.enst_chem, label='Chemical buoyancy')
+            if abs(self.enst_pump).max() > 0:
+                ax.plot(self.time, self.enst_pump, label='Ekman pumping')
+            ax.plot(self.time, self.enst_visc, label='Viscosity')
+            ax.legend(loc='best', frameon=False)
+            ax.set_xlabel('Time')
+            ax.set_ylabel('Enstrophy power (2D)')
+            fig.tight_layout()
+        elif self.field == 'enst_power_3D':
+            fig, ax = plt.subplots()
+            if abs(self.enst_power).max() > 0:
+                ax.plot(self.time, self.enst_power, label='Thermal buoyancy')
+            if abs(self.enst_chem).max() > 0:
+                ax.plot(self.time, self.enst_chem, label='Chemical buoyancy')
+            if abs(self.enst_pump).max() > 0:
+                ax.plot(self.time, self.enst_pump, label='Ekman pumping')
+            ax.plot(self.time, self.enst_visc, label='Viscosity')
+            ax.legend(loc='best', frameon=False)
+            ax.set_xlabel('Time')
+            ax.set_ylabel('Enstrophy power (3D)')
             fig.tight_layout()
         elif self.field == 'phase':
             fig, ax = plt.subplots()
@@ -436,21 +459,15 @@ class TsLookUpTable:
         elif self.field == 'enst_power':
             self.time = data[:, 0]
             self.enst_power = data[:, 1]
-            self.enst_pump = data[:, 2]
-            self.enst_visc = data[:, 3]
-            if data.shape[-1] == 5:
-                self.enst_cor = data[:, 4]
-            else:
-                self.enst_cor = np.zeros_like(self.time)
+            self.enst_chem = data[:, 2]
+            self.enst_pump = data[:, 3]
+            self.enst_visc = data[:, 4]
         elif self.field == 'enst_power_3D':
             self.time = data[:, 0]
             self.enst_power = data[:, 1]
-            self.enst_pump = data[:, 2]
-            self.enst_visc = data[:, 3]
-            if data.shape[-1] == 5:
-                self.enst_cor = data[:, 4]
-            else:
-                self.enst_cor = np.zeros_like(self.time)
+            self.enst_chem = data[:, 2]
+            self.enst_pump = data[:, 3]
+            self.enst_visc = data[:, 4]
 
     def __add__(self, new):
         """
