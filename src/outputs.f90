@@ -20,7 +20,7 @@ module outputs
    use truncation, only: n_r_max, m2idx, n_m_max, idx2m, minc, n_phi_max
    use radial_functions, only: r, rscheme, rgrav, dtcond, height, tcond, &
        &                       beta, ekpump, or1, oheight, or2, xicond,  &
-       &                       dxicond, m_R
+       &                       dxicond, m_R, ekp_dusdp, ekp_up, ekp_us
    use blocking, only: nMstart, nMstop, nRstart, nRstop, l_rank_has_m0, &
        &               nm_per_rank, m_balance
    use energy_transfer, only: calc_energy_transfer, initialize_transfer, &
@@ -29,7 +29,7 @@ module outputs
        &                    write_out_phase
    use integration, only: rInt_R, simps
    use useful, only: round_off, cc2real, cc22real, getMSD2, abortRun
-   use constants, only: pi, two, four, surf, vol_otc, one, tiny_number, half
+   use constants, only: pi, two, four, surf, vol_otc, one, tiny_number, half, ci
    use rloop, only: x_pump, y_pump, amp_pump
    use checkpoints, only: write_checkpoint_mloc
    use output_frames, only: write_snapshot_mloc
@@ -39,6 +39,8 @@ module outputs
    use vp_balance, only: vp_bal_type
    use vort_balance, only: vort_bal_type
    use mean_sd, only: mean_sd_type
+   use fields, only: work_Mloc, dom_Mloc
+   use radial_der, only: get_ddr
 
    implicit none
 
@@ -51,6 +53,7 @@ module outputs
    integer :: n_rey_file_2D, n_heat_file, n_kin_file_2D, n_power_file_2D
    integer :: n_lscale_file, n_sig_file, n_corr_file, n_chem_file
    integer :: n_rey_file_3D, n_power_file_3D, n_kin_file_3D, n_DD_file
+   integer :: n_enst_file_2D, n_enst_file_3D
    character(len=144), public :: log_file
 
    type(mean_sd_type) :: uphiR, us2R, up2R, enstrophyR, tempR, fluxR, xiR
@@ -80,6 +83,8 @@ contains
          open(newunit=n_kin_file_2D, file=file_name, status='new')
          file_name = 'power.'//tag
          open(newunit=n_power_file_2D, file=file_name, status='new')
+         file_name = 'enst_power.'//tag
+         open(newunit=n_enst_file_2D, file=file_name, status='new')
          if ( index(time_scale, 'ROT') /= 0 ) then
             file_name = 'rossby.'//tag
          else
@@ -109,6 +114,8 @@ contains
             open(newunit=n_kin_file_3D, file=file_name, status='new')
             file_name = 'power_3D.' // tag
             open(newunit=n_power_file_3D, file=file_name, status='new')
+            file_name = 'enst_power_3D.' // tag
+            open(newunit=n_enst_file_3D, file=file_name, status='new')
             if ( index(time_scale, 'ROT') /= 0 ) then
                file_name = 'rossby_3D.'//tag
             else
@@ -178,6 +185,7 @@ contains
          if ( l_corr ) close(n_corr_file)
          if ( .not. l_non_rot ) then
             close(n_rey_file_3D)
+            close(n_enst_file_3D)
             close(n_power_file_3D)
             close(n_kin_file_3D)
          end if
@@ -186,6 +194,7 @@ contains
          if ( l_heat ) close(n_heat_file)
          close(n_lscale_file)
          close(n_rey_file_2D)
+         close(n_enst_file_2D)
          close(n_power_file_2D)
          close(n_kin_file_2D)
          close(n_log_file)
@@ -368,7 +377,6 @@ contains
       real(cp) :: dtAvg
       integer :: n_r, idx, file_handle
 
-
       if ( l_rank_has_m0 ) then
 
          n_calls = n_calls+1
@@ -457,45 +465,76 @@ contains
       real(cp) :: us2_2D, up2_2D, up2_axi_2D, us2_3D, up2_3D, up2_axi_3D, uz2_3D
       real(cp) :: chem_2D, chem_3D, ShTop, ShBot, beta_xi, Sh_vol, xiTop, xiBot
       real(cp) :: up2_axi_r(n_r_max), nu_vol_r(n_r_max), nu_cond_r(n_r_max)
-      real(cp) :: buo_power(n_r_max), tmp(n_r_max)
-      real(cp) :: chem_power(n_r_max), sh_vol_r(n_r_max)
-      real(cp) :: theta(n_r_max), sh_cond_r(n_r_max)
+      real(cp) :: buo_power(n_r_max), tmp(n_r_max), enst_power(n_r_max)
+      real(cp) ::  enst_power_chem(n_r_max)
+      real(cp) :: chem_power(n_r_max), sh_vol_r(n_r_max), enst_visc(n_r_max)
+      real(cp) :: theta(n_r_max), sh_cond_r(n_r_max), enst_pump(n_r_max)
       real(cp) :: NuTop, NuBot, beta_t, Nu_vol, Nu_int, fac
-      real(cp) :: rey_2D, rey_fluct_2D, rey_zon_2D
-      real(cp) :: rey_3D, rey_fluct_3D, rey_zon_3D
+      real(cp) :: rey_2D, rey_fluct_2D, rey_zon_2D, enst_pow_2D, enst_visc_2D
+      real(cp) :: rey_3D, rey_fluct_3D, rey_zon_3D, enst_pow_3D, enst_visc_3D
+      real(cp) :: enst_pump_2D, enst_pump_3D, enst_chem_2D, enst_chem_3D
+      complex(cp) :: tmp_der
+      complex(cp) :: lapl(nMstart:nMstop,n_r_max)
+
+      !-- Compute the Laplacian of vorticity
+      call get_ddr(om_Mloc, dom_Mloc, work_Mloc, nMstart, nMstop, n_r_max, rscheme)
+      do n_r=1,n_r_max
+         do n_m=nMstart,nMstop
+            m = idx2m(n_m)
+            lapl(n_m,n_r)=work_Mloc(n_m,n_r)+or1(n_r)*dom_Mloc(n_m,n_r)- &
+            &             m*m*or2(n_r)*om_Mloc(n_m,n_r)
+         end do
+      end do
 
       do n_r=1,n_r_max
-         us2_r(n_r)     =0.0_cp
-         up2_r(n_r)     =0.0_cp
-         up2_axi_r(n_r) =0.0_cp
-         enstrophy(n_r) =0.0_cp
-         buo_power(n_r) =0.0_cp
-         chem_power(n_r)=0.0_cp
-         nu_vol_r(n_r)  =0.0_cp
-         sh_vol_r(n_r)  =0.0_cp
-         flux_r(n_r)    =0.0_cp
+         us2_r(n_r)          =0.0_cp
+         up2_r(n_r)          =0.0_cp
+         up2_axi_r(n_r)      =0.0_cp
+         enstrophy(n_r)      =0.0_cp
+         buo_power(n_r)      =0.0_cp
+         chem_power(n_r)     =0.0_cp
+         nu_vol_r(n_r)       =0.0_cp
+         sh_vol_r(n_r)       =0.0_cp
+         flux_r(n_r)         =0.0_cp
+         enst_power(n_r)     =0.0_cp
+         enst_power_chem(n_r)=0.0_cp
+         enst_pump(n_r)      =0.0_cp
+         enst_visc(n_r)      =0.0_cp
          do n_m=nMstart,nMstop
             m = idx2m(n_m)
             us2_r(n_r)    =us2_r(n_r)+cc2real(us_Mloc(n_m,n_r),m)
             up2_r(n_r)    =up2_r(n_r)+cc2real(up_Mloc(n_m,n_r),m)
             enstrophy(n_r)=enstrophy(n_r)+cc2real(om_Mloc(n_m,n_r),m)
+            enst_visc(n_r)=enst_visc(n_r)+ &
+            &              cc22real(om_Mloc(n_m,n_r),lapl(n_m,n_r),m)
 
             if ( l_heat ) then
                buo_power(n_r)=buo_power(n_r)+cc22real(us_Mloc(n_m,n_r), &
                &                                      temp_Mloc(n_m,n_r), m)
-
+               tmp_der=ci*m*temp_Mloc(n_m,n_r)
+               enst_power(n_r)=enst_power(n_r)+cc22real(om_Mloc(n_m,n_r),tmp_der, m)
                nu_vol_r(n_r) =nu_vol_r(n_r)+cc2real(dtemp_Mloc(n_m,n_r),m)&
                &              +real(m,cp)*real(m,cp)*or2(n_r)*            &
                &                             cc2real(temp_Mloc(n_m,n_r),m)
-
                flux_r(n_r)   =flux_r(n_r)+cc22real(us_Mloc(n_m,n_r), &
                &                                   temp_Mloc(n_m,n_r), m)
+            end if
+
+            if ( .not. l_non_rot ) then
+               tmp_der = ci*m*us_Mloc(n_m,n_r)
+               enst_pump(n_r)=enst_pump(n_r)+                                 &
+               &                cc2real(om_Mloc(n_m,n_r),m) +                 &
+               &   ekp_up(n_r)*cc22real(om_Mloc(n_m,n_r),up_Mloc(n_m,n_r),m)+ &
+               &ekp_dusdp(n_r)*cc22real(om_Mloc(n_m,n_r),tmp_der,m)         + &
+               &   ekp_us(n_r)*cc22real(om_Mloc(n_m,n_r),us_Mloc(n_m,n_r),m)
             end if
 
             if ( l_chem ) then
                chem_power(n_r)=chem_power(n_r)+cc22real(us_Mloc(n_m,n_r), &
                &                                        xi_Mloc(n_m,n_r), m)
-
+               tmp_der=ci*m*xi_Mloc(n_m,n_r)
+               enst_power_chem(n_r)=enst_power_chem(n_r) + &
+               &                    cc22real(om_Mloc(n_m,n_r),tmp_der, m)
                sh_vol_r(n_r) =sh_vol_r(n_r)+cc2real(dxi_Mloc(n_m,n_r),m)  &
                &              +real(m,cp)*real(m,cp)*or2(n_r)*            &
                &                             cc2real(xi_Mloc(n_m,n_r),m)
@@ -518,20 +557,26 @@ contains
       call reduce_radial_on_rank(up2_r, 0)
       call reduce_radial_on_rank(up2_axi_r, 0)
       call reduce_radial_on_rank(enstrophy, 0)
+      call reduce_radial_on_rank(enst_visc, 0)
       if ( l_heat ) then
          call reduce_radial_on_rank(buo_power, 0)
+         call reduce_radial_on_rank(enst_power, 0)
          call reduce_radial_on_rank(flux_r, 0)
          call reduce_radial_on_rank(nu_vol_r, 0)
       end if
       if ( l_chem ) then
          call reduce_radial_on_rank(sh_vol_r, 0)
+         call reduce_radial_on_rank(enst_power_chem, 0)
          call reduce_radial_on_rank(chem_power, 0)
       end if
+      if ( .not. l_non_rot ) call reduce_radial_on_rank(enst_pump, 0)
 
       !-- In case mechanical forcing is used
       if ( amp_forcing /= 0.0_cp ) then
-         call compute_power_mech_forcing(us_Mloc, up_Mloc, mech_power_2D, &
-              &                          mech_power_3D)
+         !call compute_power_mech_forcing(us_Mloc, up_Mloc, mech_power_2D, &
+         !     &                          mech_power_3D)
+         mech_power_2D=0.0_cp
+         mech_power_3D=0.0_cp
       else
          mech_power_2D=0.0_cp
          mech_power_3D=0.0_cp
@@ -610,12 +655,21 @@ contains
             visc_2D = visc_2D-four*pi*up2_r(1)
          end if
 
+         tmp(:) = ViscFac*enst_visc(:)*r(:)
+         enst_visc_2D = rInt_R(tmp, r, rscheme)
+         enst_visc_2D = round_off(two*pi*enst_visc_2D)
+
          if ( l_heat ) then
             tmp(:)=BuoFac*buo_power(:)*rgrav(:)*r(:)
             pow_2D=rInt_R(tmp, r, rscheme)
             pow_2D=round_off(two*pi*pow_2D)
+
+            tmp(:) = -BuoFac*enst_power(:)*rgrav(:) ! or1(:)*r(:) cancels out
+            enst_pow_2D = rInt_R(tmp, r, rscheme)
+            enst_pow_2D = round_off(two*pi*enst_pow_2D)
          else
-            pow_2D=0.0_cp
+            pow_2D     =0.0_cp
+            enst_pow_2D=0.0_cp
          end if
 
          if ( amp_forcing /= 0.0_cp ) pow_2D=pow_2D+mech_power_2D
@@ -624,11 +678,17 @@ contains
             tmp(:)=ChemFac*chem_power(:)*rgrav(:)*r(:)
             chem_2D=rInt_R(tmp, r, rscheme)
             chem_2D=round_off(two*pi*chem_2D)
+
+            tmp(:) = -ChemFac*enst_power_chem(:)*rgrav(:)
+            enst_chem_2D = rInt_R(tmp, r, rscheme)
+            enst_chem_2D = round_off(two*pi*enst_chem_2D)
          else
-            chem_2D=0.0_cp
+            chem_2D     =0.0_cp
+            enst_chem_2D=0.0_cp
          end if
 
          if ( .not. l_non_rot ) then
+
             tmp(:) = enstrophy(:)*r(:)*height(:)
             visc_3D = rInt_R(tmp, r, rscheme)
             visc_3D = round_off(two*pi*visc_3D)
@@ -640,22 +700,43 @@ contains
                visc_3D = visc_3D-four*or1(1)*up2_r(1)
             end if
 
+            tmp(:) = -CorFac*ekpump(:)*enst_pump(:)*r(:)
+            enst_pump_2D = rInt_R(tmp, r, rscheme)
+            enst_pump_2D = round_off(two*pi*enst_pump_2D)
+
+            tmp(:) = -CorFac*ekpump(:)*enst_pump(:)*r(:)*height(:)
+            enst_pump_3D = rInt_R(tmp, r, rscheme)
+            enst_pump_3D = round_off(two*pi*enst_pump_3D)
+
+            tmp(:) = ViscFac*enst_visc(:)*r(:)*height(:)
+            enst_visc_3D = rInt_R(tmp, r, rscheme)
+            enst_visc_3D = round_off(two*pi*enst_visc_3D)
+
             if ( l_heat ) then
                tmp(:)=BuoFac*buo_power(:)*rgrav(:)*r(:)*height(:)
                pow_3D=rInt_R(tmp, r, rscheme)
                pow_3D=round_off(two*pi*pow_3D)
+
+               tmp(:) = -BuoFac*enst_power(:)*rgrav(:)*height(:)
+               enst_pow_3D = rInt_R(tmp, r, rscheme)
+               enst_pow_3D = round_off(two*pi*enst_pow_3D)
             else
-               pow_3D=0.0_cp
+               pow_3D     =0.0_cp
+               enst_pow_3D=0.0_cp
             end if
 
-            if ( amp_forcing /= 0.0_cp ) pow_3D=pow_3D+mech_power_2D
+            if ( amp_forcing /= 0.0_cp ) pow_3D=pow_3D+mech_power_3D
 
             if ( l_chem ) then
                tmp(:)=ChemFac*chem_power(:)*rgrav(:)*r(:)*height(:)
                chem_3D=rInt_R(tmp, r, rscheme)
                chem_3D=round_off(two*pi*chem_3D)
+               tmp(:) = -ChemFac*enst_power(:)*rgrav(:)*height(:)
+               enst_chem_3D = rInt_R(tmp, r, rscheme)
+               enst_chem_3D = round_off(two*pi*enst_chem_3D)
             else
-               chem_3D=0.0_cp
+               chem_3D     =0.0_cp
+               enst_chem_3D=0.0_cp
             end if
 
             !-- \int\int (  g*T*(us*s/r+uz*z/r)*s dz ds )
@@ -682,6 +763,10 @@ contains
             tmp(:)=CorFac*up2_axi_r(:)*ekpump(:)*height(:)*r(:)
             pump_zon_3D=rInt_R(tmp, r, rscheme)
             pump_zon_3D=round_off(two*pi*pump_zon_3D)
+         else
+            pump_tot_2D =0.0_cp
+            pump_zon_2D =0.0_cp
+            enst_pump_2D=0.0_cp
          end if
 
 
@@ -692,7 +777,8 @@ contains
          &                                                pump_tot_2D
          write(n_rey_file_2D, '(1P, es20.12, 3es16.8)') time, rey_2D, rey_zon_2D,&
          &                                              rey_fluct_2D
-
+         write(n_enst_file_2D, '(1P, es20.12, 4es16.8)') time, enst_pow_2D,      &
+         &                               enst_chem_2D, enst_pump_2D, enst_visc_2D
          if ( .not. l_non_rot ) then
             write(n_kin_file_3D, '(1P, es20.12, 4es16.8)') time, us2_3D, up2_3D, &
             &                                              uz2_3D, up2_axi_3D
@@ -703,6 +789,8 @@ contains
             write(n_rey_file_3D, '(1P, es20.12, 3es16.8)') time, rey_3D, &
             &                                              rey_zon_3D,   &
             &                                              rey_fluct_3D
+            write(n_enst_file_3D, '(1P, es20.12, 4es16.8)') time, enst_pow_3D,  &
+            &                       enst_chem_3D, enst_pump_3D, enst_visc_3D
          end if
 
          if ( l_non_rot ) then
@@ -817,8 +905,16 @@ contains
          xiBot = round_off(xiBot)
 
          !-- Classical top and bottom Sherwood number
-         ShTop = one+real(dxi_Mloc(n_m0,1))/dxicond(1)
-         ShBot = one+real(dxi_Mloc(n_m0,n_r_max))/dxicond(n_r_max)
+         if (abs(dxicond(1)) > tiny_number ) then
+            ShTop = one+real(dxi_Mloc(n_m0,1))/dxicond(1)
+         else
+            ShTop = one
+         end if
+         if (abs(dxicond(n_r_max)) > tiny_number ) then
+            ShBot = one+real(dxi_Mloc(n_m0,n_r_max))/dxicond(n_r_max)
+         else
+            ShBot = one
+         end if
          !&       (dtcond(n_r_max)-tadvz_fac*beta(n_r_max)*tcond(n_r_max))
          ShTop = round_off(ShTop)
          ShBot = round_off(ShBot)
